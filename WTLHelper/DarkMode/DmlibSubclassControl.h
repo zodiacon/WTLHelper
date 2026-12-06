@@ -327,6 +327,8 @@ namespace dmlib_subclass
 	struct HeaderData
 	{
 		ThemeData m_themeData{ VSCLASS_HEADER };
+		// the sort arrows in dark mode: the light theme's are dark gray, as the background (the system's dark header's)
+		ThemeData m_darkThemeData{ L"DarkMode_ItemsView::Header" };
 		BufferData m_bufferData;
 		FontData m_fontData{ nullptr };
 

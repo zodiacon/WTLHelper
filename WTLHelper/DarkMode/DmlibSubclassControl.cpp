@@ -2418,6 +2418,9 @@ static void paintHeaderItem(
 ) noexcept
 {
 	const HTHEME& hTheme = headerData.m_themeData.getHTheme();
+	// dark mode's sort arrows from the dark header theme (paintHeader opened it), else the header's
+	const HTHEME hArrowTheme = (DarkMode::isExperimentalActive() && headerData.m_darkThemeData.getHTheme() != nullptr)
+		? headerData.m_darkThemeData.getHTheme() : hTheme;
 
 	Header_GetItemRect(hWnd, i, &rcItem);
 	const bool isOnItem = ::PtInRect(&rcItem, headerData.m_pt) == TRUE;
@@ -2447,19 +2450,19 @@ static void paintHeaderItem(
 	Header_GetItem(hWnd, i, &hdi);
 
 	// Sort arrows
-	if (hTheme != nullptr
+	if (hArrowTheme != nullptr
 		&& ((hdi.fmt & HDF_SORTUP) == HDF_SORTUP
 			|| (hdi.fmt & HDF_SORTDOWN) == HDF_SORTDOWN))
 	{
 		const int iStateID = ((hdi.fmt & HDF_SORTUP) == HDF_SORTUP) ? HSAS_SORTEDUP : HSAS_SORTEDDOWN;
 		RECT rcArrow{ rcItem };
 		SIZE szArrow{};
-		if (SUCCEEDED(::GetThemePartSize(hTheme, hdc, HP_HEADERSORTARROW, iStateID, nullptr, TS_DRAW, &szArrow)))
+		if (SUCCEEDED(::GetThemePartSize(hArrowTheme, hdc, HP_HEADERSORTARROW, iStateID, nullptr, TS_DRAW, &szArrow)))
 		{
 			rcArrow.bottom = szArrow.cy;
 		}
 
-		::DrawThemeBackground(hTheme, hdc, HP_HEADERSORTARROW, iStateID, &rcArrow, nullptr);
+		::DrawThemeBackground(hArrowTheme, hdc, HP_HEADERSORTARROW, iStateID, &rcArrow, nullptr);
 	}
 
 	// Aligment for border
@@ -2491,8 +2494,10 @@ static void paintHeaderItem(
 		dtFlags |= DT_CENTER;
 	}
 
-	static constexpr LONG lOffset = 6;
-	static constexpr LONG rOffset = 8;
+	// the text's margins: the header's own (HDM_GETBITMAPMARGIN, by its DPI), as the system's header has them
+	const int margin = Header_GetBitmapMargin(hWnd);
+	const LONG lOffset = (margin > 0) ? margin : 6;
+	const LONG rOffset = lOffset;
 
 	rcItem.left += lOffset;
 	rcItem.right -= rOffset;
@@ -2533,6 +2538,10 @@ static void paintHeader(HWND hWnd, HDC hdc, dmlib_subclass::HeaderData& headerDa
 	auto& themeData = headerData.m_themeData;
 	const auto& hTheme = themeData.getHTheme();
 	const bool hasTheme = themeData.ensureTheme(hWnd);
+	if (DarkMode::isExperimentalActive())
+	{
+		headerData.m_darkThemeData.ensureTheme(hWnd);
+	}
 	auto& fontData = headerData.m_fontData;
 
 	::SetBkMode(hdc, TRANSPARENT);
@@ -2542,10 +2551,13 @@ static void paintHeader(HWND hWnd, HDC hdc, dmlib_subclass::HeaderData& headerDa
 	::GetClientRect(hWnd, &rcHeader);
 	::FillRect(hdc, &rcHeader, DarkMode::getHeaderBackgroundBrush());
 
-	// Font part
+	// Font part: the header's own (WM_SETFONT: the list view's, or the one the app set), as the system's header draws
+	// with it; the theme's only when it has none
 
+	auto* hFont = reinterpret_cast<HFONT>(::SendMessage(hWnd, WM_GETFONT, 0, 0));
 	if (LOGFONT lf{};
-		!fontData.hasFont()
+		hFont == nullptr
+		&& !fontData.hasFont()
 		&& hasTheme
 		&& SUCCEEDED(::GetThemeFont(hTheme, hdc, HP_HEADERITEM, HIS_NORMAL, TMT_FONT, &lf)))
 	{
@@ -2554,7 +2566,7 @@ static void paintHeader(HWND hWnd, HDC hdc, dmlib_subclass::HeaderData& headerDa
 
 	const auto holdFont = dmlib_paint::GdiObject{
 		hdc,
-		(fontData.hasFont()) ? fontData.getFont() : reinterpret_cast<HFONT>(::SendMessage(hWnd, WM_GETFONT, 0, 0)),
+		(hFont != nullptr) ? hFont : fontData.getFont(),
 		true
 	};
 
@@ -2667,6 +2679,7 @@ LRESULT CALLBACK dmlib_subclass::HeaderSubclass(
 		case WM_DPICHANGED_AFTERPARENT:
 		{
 			themeData.closeTheme();
+			pHeaderData->m_darkThemeData.closeTheme();
 			// a notification: on to the subclasses installed before this one (WTLHelper: DPI scaling of list columns...)
 			return ::DefSubclassProc(hWnd, uMsg, wParam, lParam);
 		}
@@ -2674,6 +2687,7 @@ LRESULT CALLBACK dmlib_subclass::HeaderSubclass(
 		case WM_THEMECHANGED:
 		{
 			themeData.closeTheme();
+			pHeaderData->m_darkThemeData.closeTheme();
 			break;
 		}
 

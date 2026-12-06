@@ -170,6 +170,17 @@ bool InitHooks() {
 	return error == NOERROR;
 }
 
+// the list views' headers, which dmlib paints (its header subclass, so their dividers fall on the lists' column lines),
+// in the colors the system's header had (measured): dmlib's own are dimmer (a dark #646464 divider, a light #E5E5E5 one)
+static void SetHeaderColors() {
+	if (g_DarkModeType == DarkModeKind::Dark) {
+		DarkMode::setHeaderBackgroundColor(RGB(0x30, 0x30, 0x30));
+		DarkMode::setHeaderTextColor(RGB(0xE0, 0xE0, 0xE0));
+	}
+	DarkMode::setHeaderEdgeColor(RGB(0xC0, 0xC0, 0xC0));
+	DarkMode::updateViewBrushesAndPens();
+}
+
 bool WTLHelper::InitDarkMode(DarkModeKind type) {
 	g_hHook = ::SetWindowsHookEx(WH_CALLWNDPROCRET, OnHook, nullptr, GetCurrentThreadId());
 	g_HookWanted = true;
@@ -178,6 +189,7 @@ bool WTLHelper::InitDarkMode(DarkModeKind type) {
 	DarkMode::initDarkMode();
 	DarkMode::setDarkModeConfigEx(static_cast<UINT>(type));
 	DarkMode::setDefaultColors(true);
+	SetHeaderColors();
 	DarkMode::setColorizeTitleBarConfig(false);
 
 	return InitHooks();
@@ -222,6 +234,7 @@ bool WTLHelper::SwitchToMode(DarkModeKind type, HWND hWnd) {
 
 	DarkMode::setDarkModeConfigEx(static_cast<UINT>(g_DarkModeType = type));
 	DarkMode::setDefaultColors(true);
+	SetHeaderColors();
 	ApplyMode(hWnd);
 	return true;
 }
@@ -259,6 +272,7 @@ bool WTLHelper::SwitchToMode(HWND hWnd) {
 
 void WTLHelper::SetColorTone(ColorTone tone, HWND hWnd) {
 	DarkMode::setColorTone(static_cast<int>(tone));
+	SetHeaderColors();
 	if (hWnd) {
 		::RedrawWindow(hWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME);
 	}
@@ -369,6 +383,7 @@ int WTLHelper::ResumeHook() noexcept {
 
 bool WTLHelper::SetDarkTone(DarkMode::ColorTone tone, HWND hWnd) {
 	DarkMode::setColorTone(static_cast<int>(tone));
+	SetHeaderColors();
 
 	if (hWnd) {
 		CWindow(hWnd).SendMessageToDescendants(ThemeChangedMessage, 0, static_cast<LPARAM>(g_DarkModeType));

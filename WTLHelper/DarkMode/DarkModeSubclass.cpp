@@ -1493,7 +1493,7 @@ static void setListViewCtrlSubclassAndTheme(HWND hWnd, DarkModeParams p) noexcep
 
 	if (p.m_subclass) {
 		if (!dmlib_subclass::isThemePrefered()) {
-			//DarkMode::setHeaderCtrlSubclass(hHeader);
+			DarkMode::setHeaderCtrlSubclass(hHeader);
 		}
 
 		const auto lvExStyle = ListView_GetExtendedListViewStyle(hWnd);
