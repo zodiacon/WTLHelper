@@ -328,6 +328,12 @@ LRESULT CDiffViewCtrl::OnLButtonDown(UINT, WPARAM wParam, LPARAM lParam, BOOL&) 
 		ScrollToOverview(pt.y);
 		return 0;
 	}
+	size_t addRow;
+	bool addRight;
+	if (GutterAddAt(pt, addRow, addRight)) {
+		UserGutterAdd(addRow, addRight);
+		return 0;
+	}
 	int change;
 	bool toRight;
 	if (MergeHitTest(pt, change, toRight)) {
@@ -447,7 +453,9 @@ void CDiffViewCtrl::DragTo(POINT pt) {
 
 LRESULT CDiffViewCtrl::OnMouseMove(UINT, WPARAM, LPARAM lParam, BOOL&) {
 	if (m_Drag == Drag::None || ::GetCapture() != m_hWnd) {
-		UpdateHotMerge({ (short)LOWORD(lParam), (short)HIWORD(lParam) });
+		POINT at{ (short)LOWORD(lParam), (short)HIWORD(lParam) };
+		UpdateHotMerge(at);
+		UpdateHotGutter(at);
 		return 0;
 	}
 	m_DragPoint = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
@@ -515,6 +523,10 @@ LRESULT CDiffViewCtrl::OnSetCursor(UINT, WPARAM wParam, LPARAM lParam, BOOL& bHa
 	if (hit.part == DFVHT_TEXT)
 		cursor = IDC_IBEAM;
 	else if (hit.part == DFVHT_FOLD || hit.part == DFVHT_MERGE)
+		cursor = IDC_HAND;
+	size_t addRow;
+	bool addRight;
+	if (GutterAddAt(pt, addRow, addRight))
 		cursor = IDC_HAND;
 	::SetCursor(::LoadCursor(nullptr, cursor));
 	return TRUE;
@@ -597,6 +609,11 @@ LRESULT CDiffViewCtrl::OnKeyDown(UINT, WPARAM wParam, LPARAM, BOOL& bHandled) {
 				ExpandFold(row - 1, true);
 			return 0;
 		}
+		case 'M':
+			if (!ctrl || !shift || !m_GutterAdd)
+				break;
+			StartComment();
+			return 0;
 		case 'A':
 			if (!ctrl)
 				break;
@@ -737,4 +754,36 @@ LRESULT CDiffViewCtrl::FireNotify(NMHDR* pnm, UINT code) const {
 void CDiffViewCtrl::FireSelChanged() {
 	NMHDR hdr{};
 	FireNotify(&hdr, DFVN_SELCHANGED);
+}
+
+// ---- Finding -------------------------------------------------------------------------------
+
+BOOL CDiffViewCtrl::Find(LPCWSTR pszText, UINT flags) {
+	if (!pszText || !*pszText)
+		return FALSE;
+	DfFind find{ pszText, (flags & DFVFF_MATCHCASE) != 0, (flags & DFVFF_WHOLEWORD) != 0 };
+	bool forward = (flags & DFVFF_UP) == 0;
+	DFVPOS selStart, selEnd;
+	GetSelection(&selStart, &selEnd);
+	// an unchanged line's match in the caret's pane (side by side); unified shows such a line as the left one
+	bool preferRight = m_Doc->layout == DfLayout::SideBySide && m_Caret.right;
+	DfPos start, end;
+	if (!DfFindNext(m_Doc->left, m_Doc->right, m_Doc->diff, find, ToDf(forward ? selEnd : selStart), forward, preferRight, start, end))
+		return FALSE;
+	// in a fold: opened, so the match shows
+	int row = m_Doc->RowOf(start);
+	if (row >= 0 && (size_t)row < m_Doc->rows.size() && m_Doc->rows[row].kind == DfRowKind::Fold)
+		ExpandFold((size_t)row, false);
+	SetSelection(ToDfv(start), ToDfv(end));
+	return TRUE;
+}
+
+int CDiffViewCtrl::HighlightAll(LPCWSTR pszText, UINT flags) {
+	m_HighlightText = pszText ? pszText : L"";
+	m_HighlightFlags = flags;
+	Invalidate(FALSE);
+	if (m_HighlightText.empty())
+		return 0;
+	DfFind find{ m_HighlightText, (flags & DFVFF_MATCHCASE) != 0, (flags & DFVFF_WHOLEWORD) != 0 };
+	return (int)DfCountMatches(m_Doc->left, m_Doc->right, m_Doc->diff, find, 100000);
 }

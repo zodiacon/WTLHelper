@@ -61,7 +61,7 @@ CDiffViewCtrl::~CDiffViewCtrl() {
 
 LRESULT CDiffViewCtrl::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_Dpi = ::GetDpiForWindow(m_hWnd);
-	ModifyStyle(0, WS_VSCROLL | WS_HSCROLL, SWP_FRAMECHANGED);
+	ModifyStyle(0, WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN, SWP_FRAMECHANGED);   // children: the annotations' windows
 	UpdateFonts();
 	UpdateMetrics();
 	UpdateScrollBarTheme();
@@ -71,6 +71,8 @@ LRESULT CDiffViewCtrl::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 
 LRESULT CDiffViewCtrl::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	CancelCompare();   // its result has no window to go to
+	for (auto& a : m_Annotations)
+		a.hwnd = nullptr;   // destroyed with the control, which has no one to tell
 	DisconnectAccessible();
 	bHandled = FALSE;
 	return 0;
@@ -102,6 +104,10 @@ void CDiffViewCtrl::UpdateFonts() {
 		wcscpy_s(lf.lfFaceName, L"Consolas");
 		m_hFont = ::CreateFontIndirectW(&lf);
 	}
+	for (auto& font : m_StyleFonts) {   // made from m_hFont again when used
+		if (!font.IsNull())
+			font.DeleteObject();
+	}
 	// the titles': the message font
 	NONCLIENTMETRICSW ncm{ sizeof(ncm) };
 	::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, m_Dpi);
@@ -132,6 +138,8 @@ void CDiffViewCtrl::UpdateMetrics() {
 	m_MarkerWidth = Scale(3);
 	if (m_HasCaret)
 		CreateSystemCaret();   // the row's height
+	if (!m_Annotations.empty() && IsWindow())
+		RebuildRows();   // the annotations' rows are of this height
 }
 
 LRESULT CDiffViewCtrl::OnSetFont(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
@@ -188,6 +196,8 @@ void CDiffViewCtrl::SetTexts(LPCWSTR left, LPCWSTR right, int cchLeft, int cchRi
 }
 
 void CDiffViewCtrl::SetText(bool right, LPCWSTR text, int cch) {
+	if (m_Doc->patch)
+		return;   // the other side has lines missing: SetTexts, for both
 	m_Undo->items.clear();
 	DfLines lines(View(text, cch)), other = Latest().Lines(!right);
 	if (right)
@@ -251,10 +261,10 @@ void CDiffViewCtrl::CancelCompare() {
 	}
 }
 
-void CDiffViewCtrl::Compare(DfLines&& left, DfLines&& right) {
+void CDiffViewCtrl::Compare(DfLines&& left, DfLines&& right, bool keepPatch) {
 	bool comparing = m_Job != nullptr;
 	CancelCompare();
-	if (IsWindow() && left.size() + right.size() > m_BackgroundThreshold) {
+	if (IsWindow() && left.size() + right.size() > m_BackgroundThreshold && !(keepPatch && m_Doc->patch)) {
 		// the texts the thread compares are its own; the view keeps the last diff until it's done
 		auto job = std::make_shared<DfJob>();
 		job->doc->left = std::move(left);
@@ -276,6 +286,9 @@ void CDiffViewCtrl::Compare(DfLines&& left, DfLines&& right) {
 	}
 	m_Doc->left = std::move(left);
 	m_Doc->right = std::move(right);
+	if (!keepPatch)
+		m_Doc->patch.reset();   // new texts: computed again
+	ForgetStyles();   // the lines moved
 	Recompute();
 	if (comparing && IsWindow())
 		Invalidate();
@@ -287,6 +300,7 @@ LRESULT CDiffViewCtrl::OnDiffDone(UINT, WPARAM wParam, LPARAM, BOOL&) {
 	auto anchor = GetAnchor();
 	m_Doc = std::move(m_Job->doc);
 	m_Job.reset();
+	ForgetStyles();
 	BuildRows();
 	SetAnchor(anchor);
 	ClampPositions();
@@ -315,7 +329,10 @@ CDiffViewCtrl::Anchor CDiffViewCtrl::GetAnchor() const {
 	auto& rows = m_Doc->rows;
 	if (rows.empty())
 		return {};
-	auto& row = rows[std::min(m_TopRow, rows.size() - 1)];
+	size_t index = std::min(m_TopRow, rows.size() - 1);
+	while (index > 0 && rows[index].kind == DfRowKind::Annotation)
+		index--;   // an annotation's rows are under a line: that line
+	auto& row = rows[index];
 	if (row.left >= 0)
 		return { false, (size_t)row.left };
 	return { true, (size_t)row.right };
@@ -333,6 +350,7 @@ void CDiffViewCtrl::SetAnchor(const Anchor& anchor) {
 }
 
 void CDiffViewCtrl::BuildRows() {
+	m_Doc->annotations = AnnotationSlots();
 	m_Doc->BuildRows(m_Layout == DFVL_UNIFIED ? DfLayout::Unified : DfLayout::SideBySide, m_Context);
 	NotifyRowsAccessible();
 }
@@ -362,6 +380,17 @@ void CDiffViewCtrl::ExpandFold(size_t row, bool notify) {
 	auto& rows = m_Doc->rows;
 	if (row >= rows.size() || rows[row].kind != DfRowKind::Fold)
 		return;
+	if (rows[row].gap) {
+		// lines the patch doesn't have can't be shown: the app may have them
+		if (notify) {
+			NMDFVPATCHGAP nm{};
+			nm.leftLine = (size_t)rows[row].left;
+			nm.rightLine = (size_t)rows[row].right;
+			nm.lineCount = rows[row].hidden;
+			FireNotify(&nm.hdr, DFVN_PATCHGAP);
+		}
+		return;
+	}
 	auto block = rows[row].block;
 	if (m_Doc->expanded.size() <= block)
 		m_Doc->expanded.resize(block + 1);
@@ -387,7 +416,7 @@ void CDiffViewCtrl::SetOptions(UINT flags) {
 		return;
 	m_Options = flags;
 	auto& latest = Latest();
-	Compare(DfLines(latest.left), DfLines(latest.right));
+	Compare(DfLines(latest.left), DfLines(latest.right), true);   // a patch's diff stays its own
 }
 
 UINT CDiffViewCtrl::GetOptions() const {
@@ -425,7 +454,38 @@ int CDiffViewCtrl::GetChangeOfLine(bool right, size_t line) const {
 	return block < m_Doc->diff.blocks.size() ? m_Doc->ChangeOfBlock(block) : -1;
 }
 
+BOOL CDiffViewCtrl::SetPatch(LPCWSTR patch, int cch) {
+	DfLines left, right;
+	auto data = std::make_shared<DfPatchData>();
+	std::wstring error;
+	if (!DfParsePatch(View(patch, cch), left, right, *data, &error)) {
+		m_PatchError = error.c_str();
+		return FALSE;
+	}
+	m_PatchError.Empty();
+	m_Undo->items.clear();
+	CancelCompare();
+	m_Doc->left = std::move(left);
+	m_Doc->right = std::move(right);
+	m_Doc->patch = std::move(data);
+	ForgetStyles();
+	Recompute();
+	if (IsWindow())
+		Invalidate();
+	return TRUE;
+}
+
+bool CDiffViewCtrl::IsPatch() const {
+	return m_Doc->patch != nullptr;
+}
+
+ATL::CString CDiffViewCtrl::GetPatchError() const {
+	return m_PatchError;
+}
+
 ATL::CString CDiffViewCtrl::GetUnifiedDiff(int context, LPCWSTR leftName, LPCWSTR rightName) const {
+	if (m_Doc->patch)
+		return ATL::CString(m_Doc->patch->text.c_str(), (int)std::min<size_t>(m_Doc->patch->text.size(), INT_MAX));   // the lines between the hunks aren't known
 	auto text = DfUnifiedText(m_Doc->left, m_Doc->right, m_Doc->diff, context, leftName ? leftName : L"a", rightName ? rightName : L"b", L"\r\n");
 	return ATL::CString(text.c_str(), (int)std::min<size_t>(text.size(), INT_MAX));
 }
@@ -580,6 +640,7 @@ BOOL CDiffViewCtrl::HitTest(DFVHITTEST* pHit) const {
 	pHit->pos = {};
 	pHit->change = -1;
 	pHit->toRight = FALSE;
+	pHit->annotation = 0;
 	POINT pt = pHit->pt;
 	RECT client{};
 	GetClientRect(&client);
@@ -616,15 +677,21 @@ BOOL CDiffViewCtrl::HitTest(DFVHITTEST* pHit) const {
 	UINT part;
 	pHit->pos = PosFromPoint(pt, rightSide, &part);
 	pHit->part = part;
+	if (m_Doc->rows[row].kind == DfRowKind::Annotation) {
+		pHit->part = DFVHT_ANNOTATION;
+		pHit->annotation = m_Doc->rows[row].annotation;
+	}
 	return TRUE;
 }
 
 int CDiffViewCtrl::GutterWidth() const {
 	int digits = std::max(3, Digits(std::max(m_Doc->left.size(), m_Doc->right.size())));
 	int numbers = m_LineNumbers ? digits * m_DigitWidth + m_Pad : 0;
-	if (m_Layout == DFVL_UNIFIED)
-		return m_MarkerWidth + m_Pad + 2 * numbers + m_DigitWidth + 2 * m_Pad;   // two numbers, then the sign
-	return m_MarkerWidth + m_Pad + numbers + m_Pad;
+	int width = m_Layout == DFVL_UNIFIED ? m_MarkerWidth + m_Pad + 2 * numbers + m_DigitWidth + 2 * m_Pad   // two numbers, then the sign
+		: m_MarkerWidth + m_Pad + numbers + m_Pad;
+	if (m_GutterAdd && !m_LineNumbers)
+		width = std::max(width, m_MarkerWidth + m_Pad + GutterAddSize() + m_Pad);   // the "+" has no number to go over
+	return width + GutterExtra();
 }
 
 CDiffViewCtrl::Pane CDiffViewCtrl::GetPane(int index) const {
@@ -679,6 +746,7 @@ void CDiffViewCtrl::UpdateScrollBars() {
 	si.nPos = m_Left;
 	SetScrollInfo(SB_HORZ, &si, TRUE);
 	UpdateCaret();
+	UpdateAnnotations();   // the rows or the view moved
 }
 
 void CDiffViewCtrl::ScrollTo(size_t topRow, int left) {
@@ -1006,9 +1074,13 @@ void CDiffViewCtrl::PaintRow(WTL::CDCHandle dc, size_t index, int y, const DFVCO
 		FillSolid(dc, { p1.right, y, right, bottom }, c.crBack);
 	}
 
+	if (row.kind == DfRowKind::Annotation) {
+		PaintAnnotationRow(dc, row, y, c);
+		return;
+	}
 	if (row.kind == DfRowKind::Fold) {
 		wchar_t text[64];
-		swprintf_s(text, L"\x2026  %u unchanged lines", row.hidden);
+		swprintf_s(text, row.gap ? (row.hidden == 1 ? L"\x2026  %u line not in the patch" : L"\x2026  %u lines not in the patch") : L"\x2026  %u unchanged lines", row.hidden);
 		for (int i = 0; i < panes; i++) {
 			auto pane = GetPane(i);
 			RECT r{ pane.left, y, pane.right, bottom };
@@ -1038,7 +1110,10 @@ void CDiffViewCtrl::PaintRow(WTL::CDCHandle dc, size_t index, int y, const DFVCO
 		auto& lines = rightSide ? m_Doc->right : m_Doc->left;
 		COLORREF back = !changed ? c.crBack : rightSide ? c.crInsertedBack : c.crDeletedBack;
 		FillSolid(dc, text, back);
-		PaintText(dc, text, lines[line], spansOf(rightSide, line), c.crText, rightSide ? c.crInsertedMark : c.crDeletedMark, index, rightSide, c);
+		std::vector<DfStyleSegment> segments;
+		bool styled = GetLineSegments(rightSide, (size_t)line, lines[line], segments);
+		PaintText(dc, text, lines[line], spansOf(rightSide, line), c.crText, rightSide ? c.crInsertedMark : c.crDeletedMark, index, rightSide, c,
+			styled ? &segments : nullptr);
 	};
 
 	if (unified) {
@@ -1062,6 +1137,7 @@ void CDiffViewCtrl::PaintRow(WTL::CDCHandle dc, size_t index, int y, const DFVCO
 			RECT r{ x, y, pane.text, bottom };
 			dc.ExtTextOut(x, y + m_TextOffset, ETO_CLIPPED, &r, rightSide ? L"+" : L"-", 1, nullptr);
 		}
+		PaintGutterExtras(dc, index, y, -1, c);
 		cell(pane, rightSide, rightSide ? row.right : row.left);
 		return;
 	}
@@ -1074,6 +1150,8 @@ void CDiffViewCtrl::PaintRow(WTL::CDCHandle dc, size_t index, int y, const DFVCO
 			FillSolid(dc, { pane.left, y, pane.left + m_MarkerWidth, bottom }, side ? c.crInsertedMark : c.crDeletedMark);
 		if (m_LineNumbers && line >= 0)
 			PaintNumber(dc, pane.left + m_MarkerWidth + m_Pad + numberWidth, y, line, c.crGutterText);
+		if (line >= 0)
+			PaintGutterExtras(dc, index, y, side, c);
 		cell(pane, side == 1, line);
 	}
 }
@@ -1113,7 +1191,7 @@ bool CDiffViewCtrl::SelectionIn(size_t row, bool rightSide, size_t length, size_
 }
 
 void CDiffViewCtrl::PaintText(WTL::CDCHandle dc, const RECT& rc, std::wstring_view line, const std::vector<DfSpan>* spans, COLORREF text, COLORREF markBack,
-	size_t row, bool rightSide, const DFVCOLORS& c) {
+	size_t row, bool rightSide, const DFVCOLORS& c, const std::vector<DfStyleSegment>* styled) {
 	if (rc.right <= rc.left)
 		return;
 	DfExpandTabs(line, m_TabSize, m_DrawBuffer);
@@ -1121,6 +1199,29 @@ void CDiffViewCtrl::PaintText(WTL::CDCHandle dc, const RECT& rc, std::wstring_vi
 	auto clipped = [&](int x0, int x1) {
 		return RECT{ std::max((int)rc.left, origin + x0), rc.top, std::min((int)rc.right, origin + x1), rc.bottom };
 	};
+	// where a column of the expanded line starts, from the text's origin
+	auto columnX = [&](size_t column) -> int {
+		if (m_FixedPitch)
+			return (int)std::min<size_t>(column * m_CharWidth, INT_MAX / 2);
+		SIZE size{};
+		dc.GetTextExtent(m_DrawBuffer.c_str(), (int)std::min<size_t>({ column, m_DrawBuffer.size(), 32 * 1024 }), &size);
+		return (int)size.cx;
+	};
+	auto styleOf = [&](uint32_t style) -> const DfStyle* {
+		return style < m_Styles->palette.size() ? &m_Styles->palette[style] : nullptr;
+	};
+
+	// the styles' backgrounds, under the changed words
+	if (styled) {
+		for (auto& seg : *styled) {
+			auto st = styleOf(seg.style);
+			if (!st || st->back == CLR_NONE)
+				continue;
+			auto r = clipped(columnX(seg.first), columnX(seg.last));
+			if (r.right > r.left)
+				FillSolid(dc, r, st->back);
+		}
+	}
 
 	// the changed words under the text
 	if (spans) {
@@ -1136,6 +1237,31 @@ void CDiffViewCtrl::PaintText(WTL::CDCHandle dc, const RECT& rc, std::wstring_vi
 			}
 			else {
 				FillSolid(dc, r, markBack);
+			}
+		}
+	}
+
+	// HighlightAll's matches, over the changed words and under the selection: a yellow tint of the background
+	// (framed in high contrast, where a fill would need its own text color)
+	if (!m_HighlightText.empty()) {
+		DfFind find{ m_HighlightText, (m_HighlightFlags & DFVFF_MATCHCASE) != 0, (m_HighlightFlags & DFVFF_WHOLEWORD) != 0 };
+		std::vector<DfSpan> matches;
+		DfFindInLine(line, find, matches);
+		if (!matches.empty()) {
+			COLORREF findBack = m_PaintHighContrast ? ::GetSysColor(COLOR_HIGHLIGHT)
+				: Blend(c.crBack, RGB(0xF2, 0xC0, 0x1E), IsDark(c.crBack) ? 45 : 60);
+			for (auto& m : matches) {
+				auto r = clipped(ColumnToX(dc, line, m.start), ColumnToX(dc, line, m.start + m.length));
+				if (r.right <= r.left)
+					continue;
+				if (m_PaintHighContrast) {
+					WTL::CBrush frame;
+					frame.CreateSolidBrush(findBack);
+					dc.FrameRect(&r, frame);
+				}
+				else {
+					FillSolid(dc, r, findBack);
+				}
 			}
 		}
 	}
@@ -1163,11 +1289,30 @@ void CDiffViewCtrl::PaintText(WTL::CDCHandle dc, const RECT& rc, std::wstring_vi
 	}
 	if (first >= last)
 		return;
-	auto draw = [&](COLORREF color, const RECT& clip) {
+	// columns [from, to) of the expanded line
+	auto drawRange = [&](size_t from, size_t to, int x, COLORREF color, const RECT& clip) {
 		dc.SetTextColor(color);
-		dc.ExtTextOut(origin + (int)first * m_CharWidth, rc.top + m_TextOffset, ETO_CLIPPED, &clip, m_DrawBuffer.c_str() + first, (UINT)(last - first), nullptr);
+		dc.ExtTextOut(origin + x, rc.top + m_TextOffset, ETO_CLIPPED, &clip, m_DrawBuffer.c_str() + from, (UINT)(to - from), nullptr);
 	};
-	draw(text, rc);
+	// the text in view, in the plain color or the selection's, each styled segment in its own font and color
+	auto draw = [&](bool selected, const RECT& clip) {
+		COLORREF selColor = focused ? c.crSelText : c.crSelTextInactive;
+		if (!styled) {
+			drawRange(first, last, columnX(first), selected ? selColor : text, clip);
+			return;
+		}
+		for (auto& seg : *styled) {
+			size_t from = std::max(seg.first, first), to = std::min(seg.last, last);
+			if (from >= to)
+				continue;
+			auto st = styleOf(seg.style);
+			int x = columnX(from);   // measured in the regular font: a style's font (bold) only draws
+			auto oldFont = dc.SelectFont(StyleFont(st ? st->flags : 0));
+			drawRange(from, to, x, selected ? selColor : st && st->text != CLR_DEFAULT ? st->text : text, clip);
+			dc.SelectFont(oldFont);
+		}
+	};
+	draw(false, rc);
 	if (sel.right > sel.left)
-		draw(focused ? c.crSelText : c.crSelTextInactive, sel);
+		draw(true, sel);
 }
