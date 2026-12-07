@@ -325,6 +325,17 @@ static void TestSheet(Monitor const& a, Monitor const& b) {
 	CheckScaled("back on A: OK distance from bottom", ma.OkBottomGap, ma.Dpi, ma2.OkBottomGap, ma2.Dpi);
 	Check(ma2.IconCx == ma.IconCx, "back on A: icon size as before");
 
+	// at its minimum size on B, back on A it shrinks to A's size (its minimum has to be for A's DPI before it takes
+	// the rectangle Windows suggests: WM_GETMINMAXINFO kept it at B's minimum)
+	MoveTo(sheet, b);
+	sheet.SetWindowPos(nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER);
+	Pump();
+	sheet.GetWindowRect(&rc);
+	int minOnB = rc.Width();
+	MoveTo(sheet, a);
+	sheet.GetWindowRect(&rc);
+	CheckScaled("at its minimum on B, back on A: width", minOnB, b.Dpi, rc.Width(), a.Dpi, 4);
+
 	sheet.DestroyWindow();
 	CSize saved = sheet.GetSize();
 	UINT savedDpi = sheet.GetSizeDpi();

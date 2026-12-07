@@ -172,14 +172,16 @@ protected:
 
 		auto result = pT->DefWindowProc(msg, wp, lp);	// the fonts
 
+		// the minimum size for the new DPI before the sheet takes the suggested rectangle: WM_GETMINMAXINFO would
+		// keep a sheet moving to a lower DPI at the old (larger) minimum
+		auto scale = [&](int value) { return DpiHelper::Scale(value, dpi, oldDpi); };
+		m_MinSize = DpiHelper::Scale(m_MinSize, dpi, oldDpi);
+		m_PageMargins = DpiHelper::Scale(m_PageMargins, dpi, oldDpi);
+
 		m_InDpiChange = true;
 		auto suggested = reinterpret_cast<RECT const*>(lp);
 		pT->SetWindowPos(nullptr, suggested, SWP_NOZORDER | SWP_NOACTIVATE);
 		m_InDpiChange = false;
-
-		auto scale = [&](int value) { return DpiHelper::Scale(value, dpi, oldDpi); };
-		m_MinSize = DpiHelper::Scale(m_MinSize, dpi, oldDpi);
-		m_PageMargins = DpiHelper::Scale(m_PageMargins, dpi, oldDpi);
 
 		CRect client;
 		pT->GetClientRect(&client);
