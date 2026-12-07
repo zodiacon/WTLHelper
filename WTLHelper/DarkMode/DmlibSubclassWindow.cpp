@@ -830,12 +830,48 @@ static void postpaintTreeViewItem(const LPNMTVCUSTOMDRAW& lptvcd) noexcept
 
 	REBARBANDINFO rbBand{};
 	rbBand.cbSize = sizeof(REBARBANDINFO);
-	rbBand.fMask = RBBIM_STYLE | RBBIM_CHEVRONLOCATION | RBBIM_CHEVRONSTATE;
+	rbBand.fMask = RBBIM_STYLE | RBBIM_CHEVRONLOCATION | RBBIM_CHEVRONSTATE | RBBIM_TEXT | RBBIM_CHILD;
+	std::array<wchar_t, 128> label{};
 
 	const auto nBands = static_cast<UINT>(::SendMessage(lpnmcd->hdr.hwndFrom, RB_GETBANDCOUNT, 0, 0));
 	for (UINT i = 0; i < nBands; ++i)
 	{
+		label[0] = L'\0';
+		rbBand.lpText = label.data();
+		rbBand.cch = static_cast<UINT>(label.size());
 		::SendMessage(lpnmcd->hdr.hwndFrom, RB_GETBANDINFO, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&rbBand));
+
+		// paints the band's label (WTLHelper: CDRF_SKIPDEFAULT left labels such as "Path: " out),
+		// in the rebar's font, ending just before the band's child window
+		if (label[0] != L'\0' && (rbBand.fStyle & RBBS_HIDDEN) != RBBS_HIDDEN)
+		{
+			RECT rcBand{};
+			::SendMessage(lpnmcd->hdr.hwndFrom, RB_GETRECT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&rcBand));
+			RECT rcBorders{};
+			::SendMessage(lpnmcd->hdr.hwndFrom, RB_GETBANDBORDERS, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&rcBorders));
+			RECT rcText = rcBand;
+			rcText.right = rcBand.left + rcBorders.left;
+			if (rbBand.hwndChild != nullptr && ::IsWindowVisible(rbBand.hwndChild) == TRUE)
+			{
+				RECT rcChild{};
+				::GetWindowRect(rbBand.hwndChild, &rcChild);
+				::MapWindowPoints(HWND_DESKTOP, lpnmcd->hdr.hwndFrom, reinterpret_cast<LPPOINT>(&rcChild), 2);
+				rcText.right = rcChild.left;
+				// centered on the child, as the native rebar draws it
+				rcText.top = rcChild.top;
+				rcText.bottom = rcChild.bottom;
+			}
+			rcText.right -= dmlib_dpi::scale(2, lpnmcd->hdr.hwndFrom);
+
+			if (rcText.right > rcText.left)
+			{
+				const auto hFont = dmlib_paint::GdiObject{ lpnmcd->hdc, lpnmcd->hdr.hwndFrom };
+				::SetTextColor(lpnmcd->hdc, DarkMode::getTextColor());
+				::SetBkMode(lpnmcd->hdc, TRANSPARENT);
+				static constexpr UINT dtLabel = DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+				::DrawText(lpnmcd->hdc, label.data(), -1, &rcText, dtLabel);
+			}
+		}
 
 		// paints chevron
 		if ((rbBand.fStyle & RBBS_USECHEVRON) == RBBS_USECHEVRON
