@@ -87,6 +87,16 @@ static LRESULT CALLBACK OnHook(int code, WPARAM wp, LPARAM lp) {
 	return ::CallNextHookEx(nullptr, code, wp, lp);
 }
 
+//
+// The color hooks below patch the whole process, but only the threads that theme their windows (InitDarkMode's and
+// InitThread's) get the dark colors. A window the system makes on a thread of its own, such as the shell's property
+// sheet (SHObjectProperties), isn't themed: with the dark colors it came out light with a black strip behind its tabs.
+// SuspendHook doesn't change this: the dialogs shown with the hook suspended still run on a themed thread.
+//
+static bool UseDarkColors() {
+	return g_DarkModeType == DarkModeKind::Dark && g_HookWanted;
+}
+
 static decltype(::GetSysColor)* OrgGetSysColor;
 static decltype(::GetSysColorBrush)* OrgGetSysColorBrush;
 
@@ -106,7 +116,7 @@ static HBRUSH SafeBrush(HBRUSH& brush, COLORREF color) {
 }
 
 HBRUSH WINAPI HookedGetSysColorBrush2(int index) {
-	if (g_DarkModeType != DarkModeKind::Dark)
+	if (!UseDarkColors())
 		return OrgGetSysColorBrush(index);
 
 	static HBRUSH windowBrush, faceBrush, textBrush;
@@ -123,7 +133,7 @@ HBRUSH WINAPI HookedGetSysColorBrush2(int index) {
 }
 
 COLORREF WINAPI HookedGetSysColor2(int index) {
-	if (g_DarkModeType != DarkModeKind::Dark)
+	if (!UseDarkColors())
 		return OrgGetSysColor(index);
 
 	switch (index) {
@@ -145,7 +155,7 @@ static decltype(::FillRect)* OrgFillRect;
 // bypassing the GetSysColorBrush hook. The font dialog paints its owner drawn font and style lists this way.
 //
 int WINAPI HookedFillRect(HDC hdc, RECT const* rc, HBRUSH brush) {
-	if (g_DarkModeType == DarkModeKind::Dark && (ULONG_PTR)brush > 0 && (ULONG_PTR)brush <= COLOR_MENUBAR + 1)
+	if (UseDarkColors() && (ULONG_PTR)brush > 0 && (ULONG_PTR)brush <= COLOR_MENUBAR + 1)
 		brush = HookedGetSysColorBrush2((int)(ULONG_PTR)brush - 1);
 	return OrgFillRect(hdc, rc, brush);
 }
