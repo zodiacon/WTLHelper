@@ -217,7 +217,7 @@ protected:
 		auto pT = static_cast<T*>(this);
 		Layout(CSize(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)));
 		ResizePage(pT->GetActivePage());
-		pT->Invalidate();
+		Repaint();
 		return 0;
 	}
 
@@ -232,6 +232,14 @@ protected:
 	}
 
 private:
+	//
+	// the sheet, its page and all their controls, now: a control that's moved takes its pixels along (a list its scroll
+	// bars, a button its edges) over the controls next to it, and what isn't painted before the next size stays there
+	//
+	void Repaint() {
+		static_cast<T*>(this)->RedrawWindow(nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+	}
+
 	//
 	// the tab control stretches; the buttons move with the bottom edge
 	// and the visible ones are kept centered horizontally as a group.
