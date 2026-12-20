@@ -213,6 +213,10 @@ private:
 	int64_t GetAsciiOffsetFromPoint(const POINT& pt) const;
 	void DrawNumber(CDCHandle dc, int64_t offset, uint64_t value, uint32_t editDigits);
 	CString FormatNumber(ULONGLONG number, int size = 0) const;
+	// puts ?? in place of the bytes that cannot be read, in the hex digits of the value (of 'size' bytes) at an offset
+	void MaskUnreadable(PWSTR digits, int64_t offset, uint32_t size) const;
+	// false, with a beep, if bytes about to be overwritten cannot be read
+	bool CheckOverwrite(int64_t offset, int64_t count) const;
 
 	void UpdateCaret();
 	void RedrawWindow(RECT* = nullptr);

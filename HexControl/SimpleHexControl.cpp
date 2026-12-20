@@ -89,6 +89,11 @@ void CHexControl::DoPaint(CDCHandle dc, RECT& rect) {
 				value = swapped;
 			}
 			number = FormatNumber(value, step);
+			const bool readable = m_Buffer->IsReadable(offset + j, step);
+			if (!readable) {
+				MaskUnreadable(number.GetBuffer(), offset + j, step);
+				number.ReleaseBuffer();
+			}
 			bool selected = m_Selection.IsSelected(offset + j);
 			if (selected) {
 				dc.SetTextColor(m_Colors.SelectionText);
@@ -103,7 +108,7 @@ void CHexControl::DoPaint(CDCHandle dc, RECT& rect) {
 				dc.SetBkColor(m_Colors.Background);
 			}
 			else {
-				dc.SetTextColor(value ? m_Colors.Text : RGB(128, 128, 128));
+				dc.SetTextColor(value && readable ? m_Colors.Text : RGB(128, 128, 128));
 				dc.SetBkColor(m_Colors.Background);
 			}
 
@@ -158,7 +163,8 @@ void CHexControl::DoPaint(CDCHandle dc, RECT& rect) {
 		}
 		auto offset = m_StartOffset + i;
 		for (uint32_t j = 0; j < count; j++) {
-			text[0] = data[j] < 32 || data[j] > 127 ? L'.' : (wchar_t)data[j];
+			const bool readable = m_Buffer->IsReadable(offset + j, 1);
+			text[0] = !readable ? L'?' : data[j] < 32 || data[j] > 127 ? L'.' : (wchar_t)data[j];
 			bool selected = m_Selection.IsSelected(offset + j);
 			if (selected) {
 				dc.SetTextColor(m_Colors.SelectionText);
@@ -173,7 +179,7 @@ void CHexControl::DoPaint(CDCHandle dc, RECT& rect) {
 				dc.SetBkColor(m_Colors.Background);
 			}
 			else {
-				dc.SetTextColor(m_Colors.Ascii);
+				dc.SetTextColor(readable ? m_Colors.Ascii : RGB(128, 128, 128));
 				dc.SetBkColor(m_Colors.Background);
 			}
 			dc.TextOut(x + xstart + j * m_CharWidth, rulerHeight + y * m_CharHeight, text, 1);
@@ -635,7 +641,8 @@ void CHexControl::RecalcLayout() {
 	SetScrollInfo(SB_VERT, &si);
 
 	// the addresses shown include the bias offset
-	bool big = m_BiasOffset + m_Buffer->GetSize() >= 1LL << 32;
+	// (unsigned: a kernel address is negative otherwise)
+	bool big = (uint64_t)m_BiasOffset + (uint64_t)m_Buffer->GetSize() >= 1ULL << 32;
 	m_AddressDigits = m_DecimalAddresses ? (big ? 20 : 10) : (big ? 16 : 8);
 	// base chars + extra half-chars for column separators
 	int sepExtra = (m_ColSeparator > 0) ? (int)(m_BytesPerLine / m_ColSeparator) : 0;
@@ -1093,6 +1100,9 @@ LRESULT CHexControl::OnChar(UINT, WPARAM wParam, LPARAM, BOOL&) {
 	if (wParam < 32)	// control character — already handled in OnKeyDown
 		return 0;
 
+	if (!CheckOverwrite(m_CaretOffset, m_DataSize))
+		return 0;
+
 	// ASCII region: write printable characters directly as bytes
 	if (m_SelectionFromAscii) {
 		if (wParam > 0x7e) {
@@ -1184,6 +1194,22 @@ CString CHexControl::FormatNumber(ULONGLONG number, int size) const {
 	CString result;
 	result.Format(formats[size >> 1], number);
 	return result.Right(size * 2);
+}
+
+void CHexControl::MaskUnreadable(PWSTR digits, int64_t offset, uint32_t size) const {
+	for (uint32_t i = 0; i < size; i++) {
+		if (!m_Buffer->IsReadable(offset + i, 1)) {
+			auto pos = (m_BigEndian ? i : size - 1 - i) * 2;
+			digits[pos] = digits[pos + 1] = L'?';
+		}
+	}
+}
+
+bool CHexControl::CheckOverwrite(int64_t offset, int64_t count) const {
+	if (m_InsertMode || !m_Buffer || m_Buffer->IsReadable(offset, (uint32_t)count))
+		return true;
+	::MessageBeep((UINT)-1);
+	return false;
 }
 
 LRESULT CHexControl::OnContextMenu(UINT, WPARAM, LPARAM, BOOL&) {
@@ -1320,6 +1346,16 @@ bool CHexControl::Copy(int64_t offset, int64_t size, int base) const {
 		}
 		return value;
 	};
+	auto valueText = [&](int64_t pos) {
+		auto text = FormatValueInBase(readValue(pos), m_DataSize, base);
+		if (!m_Buffer->IsReadable(pos, m_DataSize)) {
+			if (base == 2 || base == 8 || base == 10)
+				text.assign(text.size(), L'?');
+			else
+				MaskUnreadable(text.data(), pos, m_DataSize);
+		}
+		return text;
+	};
 
 	if (m_Selection.GetSelectionType() == SelectionType::Box && offset < 0) {
 		auto boxOffset = m_Selection.GetOffset();
@@ -1331,7 +1367,7 @@ bool CHexControl::Copy(int64_t offset, int64_t size, int base) const {
 		std::wstring text;
 		for (int row = 0; row < height; row++) {
 			for (int col = 0; col < width; col += m_DataSize) {
-				text += FormatValueInBase(readValue(boxOffset + row * bpl + col), m_DataSize, base);
+				text += valueText(boxOffset + row * bpl + col);
 				text += L' ';
 			}
 			if (!text.empty() && text.back() == L' ')
@@ -1349,7 +1385,7 @@ bool CHexControl::Copy(int64_t offset, int64_t size, int base) const {
 
 	std::wstring text;
 	for (int64_t i = 0; i < size; i += m_DataSize) {
-		text += FormatValueInBase(readValue(offset + i), m_DataSize, base);
+		text += valueText(offset + i);
 		text += L' ';
 	}
 	if (!text.empty())
@@ -1390,8 +1426,8 @@ bool CHexControl::Paste(int64_t offset) {
 			}
 			::GlobalUnlock(hData);
 
-			if (!bytes.empty()) {
-				auto bufSize = m_Buffer->GetSize();
+			auto bufSize = m_Buffer->GetSize();
+			if (!bytes.empty() && CheckOverwrite(offset, std::min((int64_t)bytes.size(), bufSize - offset))) {
 				UndoRecord rec;
 				rec.Offset = offset;
 				if (m_InsertMode) {
@@ -1559,6 +1595,9 @@ uint32_t CHexControl::FillSelection(const uint8_t* pattern, uint32_t patternSize
 		int height = m_Selection.GetHeight();
 		int bpl = m_Selection.GetBytesPerLine();
 		auto base = m_Selection.GetOffset();
+		for (int row = 0; row < height; row++)
+			if (!CheckOverwrite(base + row * bpl, width))
+				return 0;
 
 		UndoRecord compound;
 		compound.Op = UndoRecord::Type::Compound;
@@ -1597,6 +1636,8 @@ uint32_t CHexControl::Fill(int64_t offset, const uint8_t* pattern, uint32_t patt
 	if (offset < 0 || offset >= bufSize)
 		return 0;
 	count = (uint32_t)std::min((int64_t)count, bufSize - offset);
+	if (!CheckOverwrite(offset, count))
+		return 0;
 
 	UndoRecord rec;
 	rec.Op = UndoRecord::Type::Overwrite;
@@ -1842,7 +1883,7 @@ int64_t CHexControl::Find(const uint8_t* pattern, uint32_t patternSize, int64_t 
 			uint32_t read = m_Buffer->GetData(base, chunk.data(), (uint32_t)std::min((int64_t)chunk.size(), bufSize - base));
 			if (read == 0) break;
 			for (uint32_t i = 0; i + patternSize <= read && base + i <= limit; i++) {
-				if (memcmp(chunk.data() + i, pattern, patternSize) == 0)
+				if (memcmp(chunk.data() + i, pattern, patternSize) == 0 && m_Buffer->IsReadable(base + i, patternSize))
 					return base + i;
 			}
 			base += std::max((int64_t)1, (int64_t)(read - patternSize + 1));
@@ -1858,7 +1899,7 @@ int64_t CHexControl::Find(const uint8_t* pattern, uint32_t patternSize, int64_t 
 			uint32_t read = m_Buffer->GetData(chunkStart, chunk.data(), (uint32_t)(base - chunkStart + patternSize));
 			if (read == 0) break;
 			for (int64_t i = (int64_t)read - patternSize; i >= 0; i--) {
-				if (memcmp(chunk.data() + i, pattern, patternSize) == 0)
+				if (memcmp(chunk.data() + i, pattern, patternSize) == 0 && m_Buffer->IsReadable(chunkStart + i, patternSize))
 					return chunkStart + i;
 			}
 			base = chunkStart - 1;
@@ -2020,7 +2061,7 @@ bool CHexControl::CopyAsText(int64_t offset, int64_t size) const {
 				uint8_t buf[512];
 				uint32_t got = m_Buffer->GetData(rowOffset, buf, (uint32_t)std::min((int64_t)width, (int64_t)sizeof(buf)));
 				for (uint32_t i = 0; i < got; ++i)
-					result += (buf[i] >= 0x20 && buf[i] <= 0x7E) ? (WCHAR)buf[i] : L'.';
+					result += !m_Buffer->IsReadable(rowOffset + i, 1) ? L'?' : (buf[i] >= 0x20 && buf[i] <= 0x7E) ? (WCHAR)buf[i] : L'.';
 				if (row + 1 < height)
 					result += L'\n';
 			}
@@ -2042,7 +2083,7 @@ bool CHexControl::CopyAsText(int64_t offset, int64_t size) const {
 		uint32_t got = m_Buffer->GetData(pos, buf, chunk);
 		if (got == 0) break;
 		for (uint32_t i = 0; i < got; ++i)
-			result += (buf[i] >= 0x20 && buf[i] <= 0x7E) ? (WCHAR)buf[i] : L'.';
+			result += !m_Buffer->IsReadable(pos + i, 1) ? L'?' : (buf[i] >= 0x20 && buf[i] <= 0x7E) ? (WCHAR)buf[i] : L'.';
 		pos += got;
 		remaining -= got;
 	}

@@ -11,6 +11,10 @@ struct IBufferManager {
 	virtual int64_t GetSize() const = 0;
 	virtual uint8_t* GetRawData(int64_t offset) = 0;
 	virtual bool IsReadOnly() const = 0;
+	// false if any of the bytes has no known value (memory that cannot be read): the control shows ?? for such a byte, and does not edit it
+	virtual bool IsReadable(int64_t /*offset*/, uint32_t /*count*/) const {
+		return true;
+	}
 	virtual ~IBufferManager() = default;
 
 	static std::unique_ptr<IBufferManager> CreateFromData(const uint8_t* data, uint32_t size);
