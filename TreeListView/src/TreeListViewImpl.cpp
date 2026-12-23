@@ -1096,7 +1096,10 @@ LRESULT CTreeListViewCtrl::OnCustomDraw(int, LPNMHDR pnmh, BOOL&) {
 		return RelayCustomDraw(plvcd);
 
 	if (stage == CDDS_ITEMPOSTPAINT) {
-		DrawColumn0(plvcd);
+		// Not in the pass the ListView makes when the mouse rests on a row, to find if column 0's text is cut off (for
+		// its tip): it has no state and no colors (0), and what's drawn goes to the screen, a black cell.
+		if (m_Painting)
+			DrawColumn0(plvcd);
 		return CDRF_DODEFAULT;
 	}
 
@@ -1141,6 +1144,14 @@ LRESULT CALLBACK CTreeListViewCtrl::ListSubclassProc(
 	HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 	UINT_PTR, DWORD_PTR data) {
 	auto* self = reinterpret_cast<CTreeListViewCtrl*>(data);
+
+	if (msg == WM_PAINT || msg == WM_PRINTCLIENT || msg == LVM_CREATEDRAGIMAGE) {
+		bool painting = self->m_Painting;
+		self->m_Painting = true;
+		LRESULT lr = ::DefSubclassProc(hwnd, msg, wParam, lParam);
+		self->m_Painting = painting;
+		return lr;
+	}
 
 	if (msg == WM_LBUTTONDBLCLK) {
 		CPoint pt((DWORD)lParam);

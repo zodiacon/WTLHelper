@@ -371,4 +371,5 @@ private:
 	COLORREF              m_ClrTextBk   = CLR_DEFAULT;
 	COLORREF              m_AltRowColor  = CLR_NONE; // CLR_NONE = disabled
 	int                   m_UpdateCount  = 0;
+	bool                  m_Painting     = false;   // the list view is in a message that paints it (DrawColumn0 may draw)
 };
